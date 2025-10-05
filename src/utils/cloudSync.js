@@ -1,7 +1,7 @@
 // Google Drive Integration
 export const connectGoogleDrive = async (clientId, clientSecret) => {
   const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
-  const REDIRECT_URI = 'http://localhost:3000/oauth/callback';
+  const REDIRECT_URI = window.location.origin + '/oauth-callback.html';
   
   const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${REDIRECT_URI}&response_type=code&scope=${SCOPES.join('%20')}`;
   
@@ -40,7 +40,7 @@ export const uploadToGoogleDrive = async (token, file, folderName) => {
 
 // OneDrive Integration
 export const connectOneDrive = async (clientId) => {
-  const REDIRECT_URI = 'http://localhost:3000/oauth/callback';
+  const REDIRECT_URI = window.location.origin + '/oauth-callback.html';
   const SCOPES = 'files.readwrite offline_access';
   
   const authUrl = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=${clientId}&scope=${SCOPES}&response_type=code&redirect_uri=${REDIRECT_URI}`;

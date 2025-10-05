@@ -2,8 +2,10 @@
 
 // ===== GOOGLE OAUTH =====
 export const initiateGoogleAuth = () => {
-  const CLIENT_ID = 'YOUR_GOOGLE_CLIENT_ID'; // Get from console.cloud.google.com
-  const REDIRECT_URI = window.location.origin + '/oauth/callback';
+  const settingsRaw = localStorage.getItem('docArchiveSettings');
+  const settings = settingsRaw ? JSON.parse(settingsRaw) : {};
+  const CLIENT_ID = settings?.cloudSync?.googleClientId || '';
+  const REDIRECT_URI = window.location.origin + '/oauth-callback.html';
   const SCOPES = [
     'https://www.googleapis.com/auth/drive.file',
     'https://www.googleapis.com/auth/spreadsheets'
@@ -28,8 +30,10 @@ export const initiateGoogleAuth = () => {
 
 // ===== ONEDRIVE OAUTH =====
 export const initiateOneDriveAuth = () => {
-  const CLIENT_ID = 'YOUR_ONEDRIVE_CLIENT_ID'; // Get from portal.azure.com
-  const REDIRECT_URI = window.location.origin + '/oauth/callback';
+  const settingsRaw = localStorage.getItem('docArchiveSettings');
+  const settings = settingsRaw ? JSON.parse(settingsRaw) : {};
+  const CLIENT_ID = settings?.cloudSync?.oneDriveClientId || '';
+  const REDIRECT_URI = window.location.origin + '/oauth-callback.html';
   const SCOPES = 'files.readwrite offline_access';
   
   const authUrl = `https://login.microsoftonline.com/common/oauth2/v2.0/authorize?` +

@@ -16,7 +16,12 @@ function createWindow() {
     icon: path.join(__dirname, 'icon.png')
   });
 
-  mainWindow.loadURL('http://localhost:3000');
+  // Use Vite dev server in development; load built index in production
+  if (!app.isPackaged) {
+    mainWindow.loadURL('http://localhost:5173');
+  } else {
+    mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
+  }
   mainWindow.webContents.openDevTools(); // Remove in production
 
   mainWindow.on('closed', () => {

@@ -57,7 +57,13 @@ const translations = {
     connectCloud: "Connect to Cloud",
     cloudConnected: "Connected",
     cloudDisconnected: "Not Connected",
-    startScanning: "Start Scanning"
+    startScanning: "Start Scanning",
+    phone1: "Mobile 1",
+    phone2: "Mobile 2",
+    totalGoods: "Total Goods Value",
+    firstPaymentDate: "First Payment Date",
+    installmentValue: "Installment Value",
+    installmentsCount: "Number of Installments"
   },
   ar: {
     title: "نظام أرشفة المستندات",
@@ -112,13 +118,31 @@ const translations = {
     connectCloud: "الاتصال بالسحابة",
     cloudConnected: "متصل",
     cloudDisconnected: "غير متصل",
-    startScanning: "بدء المسح"
+    startScanning: "بدء المسح",
+    phone1: "الموبايل 1",
+    phone2: "الموبايل 2",
+    totalGoods: "مجموع قيمة البضاعة المباعة",
+    firstPaymentDate: "تاريخ اول سداد",
+    installmentValue: "قيمة الدفعة",
+    installmentsCount: "عدد الدفعات"
   }
 };
 
 export default function DocumentArchiveSystem() {
   const [lang, setLang] = useState('ar');
   const t = translations[lang];
+
+  // Electron IPC (available only in Electron window)
+  let ipcRenderer = null;
+  let nodeFs = null;
+  try {
+    // window.require is available because nodeIntegration is enabled in Electron
+    if (typeof window !== 'undefined' && window.require) {
+      const electron = window.require('electron');
+      ipcRenderer = electron?.ipcRenderer || null;
+      nodeFs = window.require('fs');
+    }
+  } catch (_) {}
   
   const [settings, setSettings] = useState({
     basePath: 'C:/DocumentArchive',
@@ -127,7 +151,9 @@ export default function DocumentArchiveSystem() {
       google: false, 
       oneDrive: false,
       googleToken: null,
-      oneDriveToken: null
+      oneDriveToken: null,
+      googleClientId: '',
+      oneDriveClientId: ''
     },
     scannerDevice: '',
     scanResolution: '300',
@@ -154,6 +180,14 @@ export default function DocumentArchiveSystem() {
 });
 const [googleSheetId, setGoogleSheetId] = useState('');
 const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
+const [pendingFields, setPendingFields] = useState({
+  phone1: '',
+  phone2: '',
+  totalGoods: '',
+  firstPaymentDate: '',
+  installmentValue: '',
+  installmentsCount: ''
+});
 
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -198,9 +232,28 @@ const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
   const detectScanners = async () => {
     try {
       let scanners = [];
-      
-      // Method 1: USB API (Chrome/Edge)
-      if ('usb' in navigator) {
+
+      // Preferred: Native scanners via Electron IPC (WIA on Windows)
+      if (ipcRenderer) {
+        const res = await ipcRenderer.invoke('get-scanners');
+        if (res?.success) {
+          scanners = res.scanners.map(s => ({ deviceId: s.id, label: s.name, type: 'wia' }));
+        }
+      }
+
+      // Fallback 1: Python helper on localhost
+      if (scanners.length === 0) {
+        try {
+          const resp = await fetch('http://127.0.0.1:9880/scanners');
+          const data = await resp.json();
+          if (data.success) {
+            scanners = data.scanners.map(s => ({ deviceId: s.id, label: s.name, type: 'helper' }));
+          }
+        } catch (_) {}
+      }
+
+      // Fallback 2: WebUSB (user-gesture required and device whitelist)
+      if (scanners.length === 0 && 'usb' in navigator) {
         const devices = await navigator.usb.getDevices();
         scanners = devices.map(device => ({
           deviceId: device.serialNumber || `usb_${device.productId}`,
@@ -208,9 +261,8 @@ const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
           type: 'usb'
         }));
       }
-      
-      // Method 2: Media Devices (for webcam-based scanners)
-      if ('mediaDevices' in navigator && scanners.length === 0) {
+      // Fallback 3: Media devices (camera-based scanning)
+      if (scanners.length === 0 && 'mediaDevices' in navigator) {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const videoDevices = devices.filter(d => d.kind === 'videoinput');
         scanners = videoDevices.map(device => ({
@@ -245,6 +297,12 @@ const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
   
   const requestScannerAccess = async () => {
     try {
+      if (ipcRenderer) {
+        // In Electron we already enumerate WIA scanners; nothing extra needed
+        showNotification(lang === 'ar' ? 'تم تحديث قائمة الماسحات' : 'Scanners list updated', 'success');
+        await detectScanners();
+        return;
+      }
       if ('usb' in navigator) {
         const device = await navigator.usb.requestDevice({
           filters: [
@@ -268,6 +326,21 @@ const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
         
         showNotification(lang === 'ar' ? 'تم إضافة الماسح بنجاح' : 'Scanner added successfully', 'success');
       }
+      // Try helper refresh
+      try {
+        const resp = await fetch('http://127.0.0.1:9880/scanners');
+        const data = await resp.json();
+        if (data.success) {
+          const list = data.scanners.map(s => ({ deviceId: s.id, label: s.name, type: 'helper' }));
+          if (list.length) {
+            setAvailableScanners(list);
+            const newSettings = {...settings, scannerDevice: list[0].deviceId};
+            saveSettings(newSettings);
+            showNotification(lang === 'ar' ? 'تم تحديث قائمة الماسحات' : 'Scanners list updated', 'success');
+            return;
+          }
+        }
+      } catch (_) {}
     } catch (error) {
       console.error('Scanner access error:', error);
       showNotification(lang === 'ar' ? 'فشل في إضافة الماسح' : 'Failed to add scanner', 'error');
@@ -281,27 +354,81 @@ const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
   const startScanning = async () => {
     setShowScannerSettings(false);
     setIsProcessing(true);
-    
-    await new Promise(resolve => setTimeout(resolve, 3000));
-    
-    const mockScannedData = {
-      id: Date.now(),
-      name: `Scanned_Document_${Date.now()}.pdf`,
-      type: 'application/pdf',
-      scanned: true,
-      uploadDate: new Date().toISOString()
-    };
-    
-    setDocuments([...documents, mockScannedData]);
-    
-    if (settings.autoExtractName) {
-      const extractedCustomerName = await extractNameFromImage(mockScannedData);
-      setExtractedName(extractedCustomerName);
-      setShowNameConfirmation(true);
+
+    try {
+      if (ipcRenderer && settings.scannerDevice) {
+        const res = await ipcRenderer.invoke('scan-document', {
+          deviceId: settings.scannerDevice,
+          resolution: parseInt(settings.scanResolution, 10) || 300,
+          colorMode: settings.colorMode
+        });
+        if (res?.success && res.filePath) {
+          const fileBuffer = nodeFs.readFileSync(res.filePath);
+          const blob = new Blob([fileBuffer], { type: 'image/png' });
+          const file = new File([blob], `scan_${Date.now()}.png`, { type: 'image/png' });
+
+          const newDoc = {
+            id: Date.now(),
+            name: file.name,
+            file,
+            uploadDate: new Date().toISOString()
+          };
+          setDocuments(prev => [...prev, newDoc]);
+
+          if (settings.autoExtractName) {
+            const extractedCustomerName = await extractNameFromImage(file);
+            setExtractedName(extractedCustomerName);
+            setShowNameConfirmation(true);
+          }
+          showNotification(lang === 'ar' ? 'تم المسح بنجاح' : 'Scan completed', 'success');
+        } else {
+          showNotification(lang === 'ar' ? 'فشل المسح' : 'Scan failed', 'error');
+        }
+      } else {
+        // Try Python helper
+        if (settings.scannerDevice) {
+          try {
+            const resp = await fetch('http://127.0.0.1:9880/scan', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                deviceId: settings.scannerDevice,
+                resolution: parseInt(settings.scanResolution, 10) || 300,
+                colorMode: settings.colorMode
+              })
+            });
+            const data = await resp.json();
+            if (data.success) {
+              const byteChars = atob(data.base64);
+              const byteNumbers = new Array(byteChars.length);
+              for (let i = 0; i < byteChars.length; i++) byteNumbers[i] = byteChars.charCodeAt(i);
+              const byteArray = new Uint8Array(byteNumbers);
+              const blob = new Blob([byteArray], { type: data.mime || 'image/png' });
+              const file = new File([blob], data.filename || `scan_${Date.now()}.png`, { type: data.mime || 'image/png' });
+              const newDoc = { id: Date.now(), name: file.name, file, uploadDate: new Date().toISOString() };
+              setDocuments(prev => [...prev, newDoc]);
+              if (settings.autoExtractName) {
+                const extractedCustomerName = await extractNameFromImage(file);
+                setExtractedName(extractedCustomerName);
+                setShowNameConfirmation(true);
+              }
+              showNotification(lang === 'ar' ? 'تم المسح بنجاح' : 'Scan completed', 'success');
+            } else {
+              showNotification(data.error || (lang === 'ar' ? 'فشل المسح' : 'Scan failed'), 'error');
+            }
+            return;
+          } catch (e) {
+            console.error('Helper scan error:', e);
+          }
+        }
+        showNotification(lang === 'ar' ? 'الرجاء تشغيل التطبيق المكتبي أو خدمة المسح' : 'Please run desktop app or scan helper service', 'error');
+      }
+    } catch (e) {
+      console.error('Scan error:', e);
+      showNotification(lang === 'ar' ? 'خطأ أثناء المسح' : 'Error during scan', 'error');
     }
-    
+
     setIsProcessing(false);
-    showNotification(t.syncSuccess, 'success');
   };
 
   const extractNameFromImage = async (file) => {
@@ -321,53 +448,65 @@ const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
       
       const text = result.data.text;
       console.log('Extracted text:', text);
-      
-      const lines = text.split('\n').filter(line => line.trim().length > 2);
-      
-      const arabicIndicators = [
-        'الاسم', 'اسم', 'العميل', 'الزبون', 'المستفيد',
-        'السيد', 'السيدة', 'الأستاذ', 'المهندس', 'الدكتور'
-      ];
-      
-      const englishIndicators = [
-        'name', 'customer', 'client', 'mr', 'mrs', 'ms', 'dr'
-      ];
-      
-      let possibleName = '';
-      
-      for (let line of lines) {
-        for (let indicator of arabicIndicators) {
-          if (line.includes(indicator)) {
-            possibleName = line.replace(indicator, '').replace(':', '').trim();
-            if (possibleName.length > 3) break;
-          }
-        }
-        if (possibleName) break;
+
+      // Normalize Arabic-Indic digits to Western digits
+      const normalizeDigits = (s) => (s || '').replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (d) => {
+        const code = d.charCodeAt(0);
+        const western = (code >= 0x06F0 ? code - 0x06F0 : code - 0x0660);
+        return String(western);
+      });
+
+      // Helper to get value by label
+      const getByLabel = (labelRegex) => {
+        const m = text.match(labelRegex);
+        if (!m) return '';
+        return normalizeDigits((m[1] || m[2] || '').trim());
+      };
+
+      // Extract fields from typical Arabic invoice/contract layout
+      const name = getByLabel(/(?:الاسم|اسم)\s*[:\-]?\s*(.+)/);
+      const phone1 = getByLabel(/(?:الموبايل|الجوال|الهاتف)\s*1\s*[:\-]?\s*([^\n]+)/);
+      const phone2 = getByLabel(/(?:الموبايل|الجوال|الهاتف)\s*2\s*[:\-]?\s*([^\n]+)/);
+      const totalGoods = getByLabel(/(?:مجموع\s*قيمة\s*البضاعة\s*المباعة|اجمالي\s*البضاعة)\s*[:\-]?\s*([\d\u0660-\u0669\u06F0-\u06F9\.\,]+)/);
+      const firstPaymentDateRaw = getByLabel(/(?:تاريخ\s*اول\s*سداد|تاريخ\s*أول\s*سداد)\s*[:\-]?\s*([^\n]+)/);
+      const installmentValue = getByLabel(/(?:قيمة\s*الدفعة)\s*[:\-]?\s*([\d\u0660-\u0669\u06F0-\u06F9\.\,]+)/);
+      const installmentsCount = getByLabel(/(?:عدد\s*الدفعات)\s*[:\-]?\s*([\d\u0660-\u0669\u06F0-\u06F9]+)/);
+
+      // Normalize date dd/mm/yyyy possibly with Arabic digits
+      const firstPaymentDate = (() => {
+        const v = normalizeDigits(firstPaymentDateRaw);
+        const m = v.match(/(\d{1,2})[\-/](\d{1,2})[\-/](\d{2,4})/);
+        if (!m) return '';
+        const dd = m[1].padStart(2, '0');
+        const mm = m[2].padStart(2, '0');
+        const yyyy = m[3].length === 2 ? `20${m[3]}` : m[3];
+        return `${yyyy}-${mm}-${dd}`; // HTML date input format
+      })();
+
+      // Fallback name detection if not labeled
+      let finalName = (name || '').trim();
+      if (!finalName) {
+        const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 1);
+        const nameLine = lines.find(l => /\b(الاسم|اسم)\b/.test(l)) || '';
+        finalName = nameLine.replace(/\b(الاسم|اسم)\b\s*[:\-]?/,'').trim();
       }
-      
-      if (!possibleName) {
-        for (let line of lines) {
-          const lowerLine = line.toLowerCase();
-          for (let indicator of englishIndicators) {
-            if (lowerLine.includes(indicator)) {
-              possibleName = line.split(':')[1]?.trim() || line.replace(new RegExp(indicator, 'gi'), '').trim();
-              if (possibleName.length > 3) break;
-            }
-          }
-          if (possibleName) break;
-        }
+      if (!finalName) {
+        // last resort: choose the longest Arabic line near header
+        const lines = text.split('\n').map(l => l.trim()).filter(l => /[\u0600-\u06FF]/.test(l));
+        finalName = (lines[0] || lines[1] || '').trim();
       }
-      
-      if (!possibleName) {
-        possibleName = lines.find(line => {
-          const hasArabic = /[\u0600-\u06FF]/.test(line);
-          const hasEnglish = /[a-zA-Z]/.test(line);
-          return (hasArabic || hasEnglish) && line.length > 5 && line.length < 50;
-        }) || (lang === 'ar' ? 'عميل غير معروف' : 'Unknown Customer');
-      }
-      
+
+      setPendingFields({
+        phone1,
+        phone2,
+        totalGoods,
+        firstPaymentDate,
+        installmentValue,
+        installmentsCount
+      });
+
       setIsProcessing(false);
-      return possibleName.trim();
+      return finalName || (lang === 'ar' ? 'عميل غير معروف' : 'Unknown Customer');
       
     } catch (error) {
       console.error('OCR Error:', error);
@@ -415,7 +554,13 @@ const [sheetSyncEnabled, setSheetSyncEnabled] = useState(false);
       caseUpdates: '',
       caseCollection: '',
       customFields: {},
-      isNew: isNewCustomer
+      isNew: isNewCustomer,
+      phone1: pendingFields.phone1,
+      phone2: pendingFields.phone2,
+      totalGoods: pendingFields.totalGoods,
+      firstPaymentDate: pendingFields.firstPaymentDate,
+      installmentValue: pendingFields.installmentValue,
+      installmentsCount: pendingFields.installmentsCount
     });
     
     setShowNameConfirmation(false);
@@ -910,6 +1055,10 @@ const loadCustomersFromSheet = async () => {
                         checked={settings.cloudSync.google}
                         onChange={(e) => {
                           if (e.target.checked) {
+                            if (!settings.cloudSync.googleClientId) {
+                              showNotification(lang === 'ar' ? 'يرجى إدخال Google Client ID أولاً' : 'Please enter Google Client ID first', 'error');
+                              return;
+                            }
                             connectToGoogleDrive();
                           } else {
                             saveSettings({
@@ -936,6 +1085,10 @@ const loadCustomersFromSheet = async () => {
                         checked={settings.cloudSync.oneDrive}
                         onChange={(e) => {
                           if (e.target.checked) {
+                            if (!settings.cloudSync.oneDriveClientId) {
+                              showNotification(lang === 'ar' ? 'يرجى إدخال OneDrive Client ID أولاً' : 'Please enter OneDrive Client ID first', 'error');
+                              return;
+                            }
                             connectToOneDrive();
                           } else {
                             saveSettings({
@@ -953,6 +1106,30 @@ const loadCustomersFromSheet = async () => {
                     }`}>
                       {settings.cloudSync.oneDriveToken ? t.cloudConnected : t.cloudDisconnected}
                     </span>
+                  </div>
+                </div>
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">Google Client ID</label>
+                    <input
+                      type="text"
+                      value={settings.cloudSync.googleClientId || ''}
+                      onChange={(e) => saveSettings({...settings, cloudSync: {...settings.cloudSync, googleClientId: e.target.value}})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      placeholder="xxxxxxxxxxxxxxxxxxxxxxxxxxxx.apps.googleusercontent.com"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">Redirect URI: {window.location.origin}/oauth-callback.html</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">OneDrive Client ID</label>
+                    <input
+                      type="text"
+                      value={settings.cloudSync.oneDriveClientId || ''}
+                      onChange={(e) => saveSettings({...settings, cloudSync: {...settings.cloudSync, oneDriveClientId: e.target.value}})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                      placeholder="Azure Application (client) ID"
+                    />
+                    <p className="text-xs text-gray-500 mt-1">Redirect URI: {window.location.origin}/oauth-callback.html</p>
                   </div>
                 </div>
                 <div>
@@ -1159,6 +1336,63 @@ const loadCustomersFromSheet = async () => {
                       type="date"
                       value={currentCustomer.transactionDate}
                       onChange={(e) => setCurrentCustomer({...currentCustomer, transactionDate: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">{t.phone1}</label>
+                    <input
+                      type="text"
+                      value={currentCustomer.phone1 || ''}
+                      onChange={(e) => setCurrentCustomer({...currentCustomer, phone1: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">{t.phone2}</label>
+                    <input
+                      type="text"
+                      value={currentCustomer.phone2 || ''}
+                      onChange={(e) => setCurrentCustomer({...currentCustomer, phone2: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">{t.totalGoods}</label>
+                    <input
+                      type="text"
+                      value={currentCustomer.totalGoods || ''}
+                      onChange={(e) => setCurrentCustomer({...currentCustomer, totalGoods: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">{t.firstPaymentDate}</label>
+                    <input
+                      type="date"
+                      value={currentCustomer.firstPaymentDate || ''}
+                      onChange={(e) => setCurrentCustomer({...currentCustomer, firstPaymentDate: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">{t.installmentValue}</label>
+                    <input
+                      type="text"
+                      value={currentCustomer.installmentValue || ''}
+                      onChange={(e) => setCurrentCustomer({...currentCustomer, installmentValue: e.target.value})}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">{t.installmentsCount}</label>
+                    <input
+                      type="number"
+                      value={currentCustomer.installmentsCount || ''}
+                      onChange={(e) => setCurrentCustomer({...currentCustomer, installmentsCount: e.target.value})}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>

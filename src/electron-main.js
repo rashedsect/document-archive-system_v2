@@ -21,9 +21,9 @@ function createWindow() {
     title: 'نظام أرشفة المستندات - Document Archive System'
   });
 
-  // Load the app
-  if (process.env.NODE_ENV === 'development') {
-    mainWindow.loadURL('http://localhost:3000');
+  // Load the app: use Vite dev server when not packaged, otherwise load built files
+  if (!app.isPackaged) {
+    mainWindow.loadURL('http://localhost:5173');
     mainWindow.webContents.openDevTools();
   } else {
     mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
