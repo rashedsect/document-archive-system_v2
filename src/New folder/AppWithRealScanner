@@ -1,0 +1,73 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { Camera, Upload, FolderOpen, Settings, Plus, Save, Cloud, Search, FileText, CheckCircle, X, Scan, Check, AlertCircle } from 'lucide-react';
+import Tesseract from 'tesseract.js';
+
+// Copy the entire App code from the artifact above, but add this real OCR function:
+
+const extractNameFromImage = async (file) => {
+  setIsProcessing(true);
+  try {
+    // Real OCR using Tesseract.js with both English and Arabic support
+    const result = await Tesseract.recognize(
+      file,
+      'eng+ara', // English + Arabic
+      {
+        logger: (m) => {
+          console.log(m);
+          if (m.status === 'recognizing text') {
+            // You can add progress indicator here
+          }
+        }
+      }
+    );
+    
+    const text = result.data.text;
+    console.log('Extracted text:', text);
+    
+    // Smart name extraction logic
+    const lines = text.split('\n').filter(line => line.trim().length > 3);
+    
+    // Try to find name patterns
+    let possibleName = '';
+    
+    // Look for common name indicators in English
+    const nameIndicators = ['name:', 'customer:', 'client:', 'mr.', 'mrs.', 'ms.'];
+    const arabicIndicators = ['الاسم:', 'العميل:', 'السيد:', 'السيدة:'];
+    
+    for (let line of lines) {
+      const lowerLine = line.toLowerCase();
+      
+      // Check English indicators
+      for (let indicator of nameIndicators) {
+        if (lowerLine.includes(indicator)) {
+          possibleName = line.split(':')[1]?.trim() || line;
+          break;
+        }
+      }
+      
+      // Check Arabic indicators
+      for (let indicator of arabicIndicators) {
+        if (line.includes(indicator)) {
+          possibleName = line.split(':')[1]?.trim() || line;
+          break;
+        }
+      }
+      
+      if (possibleName) break;
+    }
+    
+    // If no indicator found, take the first substantial line
+    if (!possibleName) {
+      possibleName = lines.find(line => line.length > 5 && line.length < 50) || 'Unknown Customer';
+    }
+    
+    setIsProcessing(false);
+    return possibleName.trim();
+    
+  } catch (error) {
+    console.error('OCR Error:', error);
+    setIsProcessing(false);
+    showNotification('Error extracting name. Please enter manually.', 'error');
+    return 'Unknown Customer';
+  }
+};
